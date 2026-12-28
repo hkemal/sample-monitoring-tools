@@ -1,0 +1,6 @@
+- targets: [node-exporter:9100]
+  labels: { env: local }
+
+# Yeni sunucu örneği (sunucuda node_exporter kurulu olmalı):
+# - targets: [10.0.0.10:9100, 10.0.0.11:9100]
+#   labels: { env: prod }

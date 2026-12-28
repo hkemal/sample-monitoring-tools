@@ -1,0 +1,25 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - rules/*.yml
+
+# Sadece docker-compose.demo.yml bu klasörü bağlar; yoksa atlanır
+scrape_config_files:
+  - /etc/prometheus-demo/*.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]
+
+  - job_name: grafana
+    static_configs:
+      - targets: [grafana:3000]
+
+  # Sunucular targets/nodes.yml'den okunur; değişince restart gerekmez
+  - job_name: node
+    file_sd_configs:
+      - files: [targets/nodes.yml]
+

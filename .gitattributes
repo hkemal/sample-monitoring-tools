@@ -1,0 +1,2 @@
+# Container'a mount edilen dosyalar Windows'ta da LF kalmalı
+* text=auto eol=lf

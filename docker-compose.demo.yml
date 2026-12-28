@@ -1,0 +1,31 @@
+# Örnek veri üreten servisler. Ana stack'le birlikte çalışır:
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
+# .env içindeki COMPOSE_FILE satırları açıksa "docker compose up -d" yeterli.
+
+x-demo: &demo
+  restart: unless-stopped
+  networks: [monitoring]
+  mem_limit: 128m
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  # Sahte bir API gibi davranıp metrik üretir. Sadece "latest" etiketi
+  # yayınlandığı için sürüm digest ile sabitlendi.
+  demo-app:
+    <<: *demo
+    image: julius/prometheus-demo-service@sha256:c88ef121c01f3b938f87a3dffd24eba1ac383f32817945a2c92d50ec2993a054
+
+  # Saniyede yaklaşık 2 satır sahte web sunucusu logu basar
+  demo-logs:
+    <<: *demo
+    image: mingrammer/flog:0.4.3
+    command: ["-f", "json", "-l", "-d", "500ms"]
+    labels:
+      co.elastic.logs/enabled: "true"
+
+  # Ana Prometheus'a demo hedefini ekler
+  prometheus:
+    volumes:
+      - ./prometheus/demo:/etc/prometheus-demo:ro

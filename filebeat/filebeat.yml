@@ -1,0 +1,29 @@
+# 1) Dosyadan log: APP_LOG_PATH klasöründeki *.log dosyaları
+filebeat.inputs:
+  - type: filestream
+    id: app-files
+    paths:
+      - /var/log/app/*.log
+    # Varsayılan yöntem 1 KB'tan küçük dosyaları okumaz
+    prospector.scanner.fingerprint.enabled: false
+    file_identity.native: ~
+
+# 2) Container logu: şu label'ı taşıyan, json-file log sürücülü container'lar okunur
+#    labels: { co.elastic.logs/enabled: "true" }
+filebeat.autodiscover:
+  providers:
+    - type: docker
+      hints.enabled: true
+      hints.default_config:
+        enabled: false
+        type: filestream
+        id: container-${data.container.id}
+        paths:
+          - /var/lib/docker/containers/${data.container.id}/*-json.log
+        prospector.scanner.fingerprint.enabled: false
+        file_identity.native: ~
+        parsers:
+          - container: ~
+
+output.logstash:
+  hosts: ["logstash:5044"]

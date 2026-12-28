@@ -1,0 +1,158 @@
+name: ${COMPOSE_PROJECT_NAME:-sample-monitoring}
+
+x-common: &common
+  restart: unless-stopped
+  networks: [monitoring]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  # ---------- Loglar: Filebeat -> Logstash -> Elasticsearch -> Kibana ----------
+  elasticsearch:
+    <<: *common
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      # Trafik sadece iç ağda. Dışarı açılacaksa TLS etkinleştirilmeli.
+      xpack.security.http.ssl.enabled: "false"
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?.env içinde tanımla}
+      ES_JAVA_OPTS: -Xms${ES_HEAP} -Xmx${ES_HEAP}
+    mem_limit: ${ES_MEM_LIMIT}
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    ports:
+      - "${BIND_ADDRESS}:${ELASTICSEARCH_PORT}:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs -u \"elastic:$$ELASTIC_PASSWORD\" 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  # Bir kez çalışır: servis kullanıcılarını ve log saklama süresini ayarlar.
+  es-setup:
+    <<: *common
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    restart: "no"
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+    entrypoint: ["bash", "/setup.sh"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?.env içinde tanımla}
+      LOGSTASH_WRITER_PASSWORD: ${LOGSTASH_WRITER_PASSWORD:?.env içinde tanımla}
+      GRAFANA_READER_PASSWORD: ${GRAFANA_READER_PASSWORD:?.env içinde tanımla}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS}
+    volumes:
+      - ./elasticsearch/setup.sh:/setup.sh:ro
+
+  kibana:
+    <<: *common
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION}
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD}
+      XPACK_SECURITY_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY:?.env içinde tanımla}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      XPACK_REPORTING_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+    ports:
+      - "${BIND_ADDRESS}:${KIBANA_PORT}:5601"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:5601/api/status"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  logstash:
+    <<: *common
+    image: docker.elastic.co/logstash/logstash:${ELASTIC_VERSION}
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+    environment:
+      LS_JAVA_OPTS: -Xms${LOGSTASH_HEAP} -Xmx${LOGSTASH_HEAP}
+      LOGSTASH_WRITER_PASSWORD: ${LOGSTASH_WRITER_PASSWORD}
+    volumes:
+      - ./logstash/pipeline:/usr/share/logstash/pipeline:ro
+    ports:
+      - "${BIND_ADDRESS}:${LOGSTASH_BEATS_PORT}:5044"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9600/_node/pipelines/main"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  filebeat:
+    <<: *common
+    image: docker.elastic.co/beats/filebeat:${ELASTIC_VERSION}
+    user: root
+    command: ["filebeat", "-e", "--strict.perms=false"]
+    depends_on:
+      logstash: { condition: service_healthy }
+    volumes:
+      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - ${APP_LOG_PATH}:/var/log/app:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeat_data:/usr/share/filebeat/data
+
+  # ---------- Metrikler: exporter -> Prometheus -> Grafana ----------
+  prometheus:
+    <<: *common
+    image: prom/prometheus:${PROMETHEUS_VERSION}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION}
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "${BIND_ADDRESS}:${PROMETHEUS_PORT}:9090"
+
+  node-exporter:
+    <<: *common
+    image: prom/node-exporter:${NODE_EXPORTER_VERSION}
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+
+  grafana:
+    <<: *common
+    image: grafana/grafana:${GRAFANA_VERSION}
+    depends_on:
+      es-setup: { condition: service_completed_successfully }
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?.env içinde tanımla}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # grafana.com'a bağlanmasın (kapalı ağda hata üretir); gereken pluginler image'da var
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GRAFANA_READER_PASSWORD: ${GRAFANA_READER_PASSWORD}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "${BIND_ADDRESS}:${GRAFANA_PORT}:3000"
+
+networks:
+  monitoring:
+
+volumes:
+  es_data:
+  filebeat_data:
+  prometheus_data:
+  grafana_data:
